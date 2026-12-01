@@ -369,6 +369,21 @@ static int configure_transfer_mode(struct dmdrvi_context* ctx, dmsdio_card_info_
     return ret;
 }
 
+/* Why the slot looks empty is told once for each reason (the card is looked for again every poll: the same line is not repeated) */
+static void note_empty(int reason, const char* what, int detail)
+{
+    static int last_reason = 0;
+    if (reason == last_reason)
+    {
+        return;
+    }
+    last_reason = reason;
+    if (reason != 0)
+    {
+        DMOD_LOG_WARN("dmsdio: no card: %s (%d)\n", what, detail);
+    }
+}
+
 /*
  * The same card on an SPI bus: no CMD2/CMD3/CMD7 (the card is selected by its chip select, it has no address), no wider bus, no CMD6 (the
  * clock is just raised). The CID and the CSD come as data blocks (CMD10, CMD9), which dmsdio_spi.c hands over like the long responses.
@@ -378,6 +393,10 @@ static int identify_spi(struct dmdrvi_context* ctx, dmsdio_card_info_t* card)
     bool v2 = false;
     dmsdio_response_t resp;
     int ret = power_cycle(ctx);
+    if (ret != 0)
+    {
+        note_empty(1, "the bus did not take the 74 clocks of the power-up", ret);
+    }
     for (int i = 0; ret == 0 && i < 3; i++)
     {
         ret = dmsdio_cmd_send(ctx, SD_CMD_GO_IDLE_STATE, 0, dmsdio_response_none, NULL);
@@ -388,10 +407,16 @@ static int identify_spi(struct dmdrvi_context* ctx, dmsdio_card_info_t* card)
     }
     if (ret == -ETIMEDOUT)
     {
+        note_empty(2, "nothing answers CMD0", ret);
         return -ENODEV;         /* nothing answers: an empty slot */
+    }
+    if (ret != 0)
+    {
+        note_empty(3, "CMD0 failed", ret);
     }
     if (ret == 0)
     {
+        note_empty(0, "", 0);
         ret = send_if_cond(ctx, &v2);
     }
     if (ret == 0)
@@ -441,6 +466,7 @@ int dmsdio_ident_run(struct dmdrvi_context* ctx, dmsdio_card_info_t* card)
     {
         if (!dmsdio_spi_friends_there(ctx))
         {
+            note_empty(4, "the bus and the chip select are not there yet", 0);
             return -ENODEV;     /* the bus and the chip select are not there yet */
         }
         int result = identify_spi(ctx, card);
