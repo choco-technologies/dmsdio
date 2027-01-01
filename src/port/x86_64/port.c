@@ -271,16 +271,24 @@ dmod_dmsdio_port_api_declaration(1.0, void, _abort, ( dmsdio_instance_t instance
     }
 }
 
+/* The simulated card raises no SDIO interrupt: the core polls the card's CCCR */
+dmod_dmsdio_port_api_declaration(1.0, int, _io_interrupt_wait, ( dmsdio_instance_t instance, uint32_t timeout_ms ))
+{
+    (void)timeout_ms;
+    return (get_ready_host(instance) != NULL) ? -ENOTSUP : -ENODEV;
+}
+
 /* ---- mock control API ---- */
 
 dmod_dmsdio_port_api_declaration(1.0, int, _mock_insert, ( dmsdio_instance_t instance, dmsdio_card_type_t type ))
 {
     mock_host_t* host = get_host(instance);
-    if (host == NULL || mock_card_capacity_blocks(type) == 0)
+    if (host == NULL || (mock_card_capacity_blocks(type) == 0 && type != dmsdio_card_type_sdio))
     {
         return -EINVAL;
     }
     mock_store_clear(host);
+    memset(host->io_memory, 0, sizeof(host->io_memory));
     host->type = type;
     host->inserted = true;
     host->write_protect = false;

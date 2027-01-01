@@ -16,6 +16,9 @@
 #define MOCK_DEFAULT_SPEED_HZ   25000000u
 #define MOCK_BLOCK_SIZE         512u
 #define MOCK_ACMD41_BUSY_POLLS  2u
+#define MOCK_SDIO_CMD5_BUSY_POLLS 2u
+#define MOCK_SDIO_CIS           0x1000u
+#define MOCK_SDIO_FN_MEMORY     4096u
 
 typedef struct
 {
@@ -51,6 +54,16 @@ typedef struct
     uint64_t            erase_start;
     uint64_t            erase_end;
 
+    /* an SDIO card (type dmsdio_card_type_sdio, mock_sdio.c) */
+    uint32_t            io_state;
+    uint32_t            io_cmd5_polls;
+    uint8_t             io_enable;
+    uint8_t             io_int_enable;
+    uint8_t             io_bus;
+    uint8_t             io_high_speed;
+    uint16_t            io_block_size[3];
+    uint8_t             io_memory[2][MOCK_SDIO_FN_MEMORY];
+
     /* faults */
     dmsdio_mock_fault_t fault;
     uint8_t             fault_cmd;
@@ -82,5 +95,10 @@ int      mock_store_write(mock_host_t* host, uint64_t lba, const uint8_t* in);
 dmsdio_status_t mock_card_execute(mock_host_t* host, const dmsdio_command_t* cmd,
                                   const dmsdio_data_t* data, dmsdio_response_t* resp);
 void     mock_card_reset(mock_host_t* host);
+
+/* the SDIO card */
+void     mock_sdio_reset(mock_host_t* host);
+dmsdio_status_t mock_sdio_command(mock_host_t* host, const dmsdio_command_t* cmd,
+                                  const dmsdio_data_t* data, dmsdio_response_t* resp);
 
 #endif /* DMSDIO_MOCK_CARD_H */

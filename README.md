@@ -130,7 +130,9 @@ This module ships two DMOD modules: the architecture-independent
 protocol-free host controller primitives. The active architecture is
 selected via `DMOD_CPU_FAMILY` (default: `stm32f7`): `stm32f4` (SDIO) and
 `stm32f7` (SDMMC1) share their implementation in `src/port/stm32_common`;
-`x86_64` is the simulated card used by the tests. Board configurations for
+`esp32s3` is the SDHOST of the ESP32-S3 (slot 0), `esp32p4` the SD/MMC host of
+the ESP32-P4 (slot 0 = instance 1 on its IO MUX pads, slot 1 = instance 2
+through the GPIO matrix); `x86_64` is the simulated card used by the tests. Board configurations for
 STM32F746G-DISCO and STM32F407G-DISC1 are in [configs/](configs/README.md).
 
 ```bash
@@ -154,11 +156,14 @@ another architecture. Port-specific files:
 │   ├── stm32f7/
 │   │   ├── config.cmake
 │   │   └── port.c
+│   ├── esp32s3/           # SDHOST of the ESP32-S3
+│   ├── esp32p4/           # SD/MMC host of the ESP32-P4: two slots, IDMAC in the uncached internal RAM
 │   └── x86_64/            # simulated SD card (tests only)
 │       ├── config.cmake
 │       ├── dmsdio_mock.h
 │       ├── mock_card.c/.h
 │       ├── mock_registers.c
+│       ├── mock_sdio.c    # simulated SDIO card (card=io)
 │       └── port.c
 └── dmsdio_port.dmr
 ```

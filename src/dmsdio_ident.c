@@ -12,11 +12,23 @@
 #define SWITCH_GROUP1_SUPPORT   415u    /* bits 415:400 */
 #define SWITCH_GROUP1_RESULT    379u    /* bits 379:376 */
 
-static int power_cycle(struct dmdrvi_context* ctx)
+int dmsdio_ident_power_up(struct dmdrvi_context* ctx)
 {
     uint32_t actual_hz = 0;
 
     int ret = dmsdio_host_set_power(ctx, false);
+    /* The card's own power (a card_power friend): off for power_off_ms, then on - the card starts from its reset */
+    int power = dmsdio_power_card(ctx, false);
+    if (ret == 0 && power == 0)
+    {
+        dmosi_thread_sleep(ctx->config.power_off_ms);
+        power = dmsdio_power_card(ctx, true);
+    }
+    if (ret == 0 && power != 0 && power != -ENOENT)
+    {
+        DMOD_LOG_ERROR("dmsdio%u: the card power pin does not switch (%d)\n", (unsigned)ctx->config.major, power);
+        ret = power;
+    }
     if (ret == 0)
     {
         dmosi_thread_sleep(1);
@@ -37,7 +49,10 @@ static int power_cycle(struct dmdrvi_context* ctx)
     }
     if (ret == 0)
     {
-        dmosi_thread_sleep(SD_POWER_UP_DELAY_MS);
+        /* A card whose power came just now (card_power) is left alone for power_up_ms: e.g. the firmware of an SDIO Wi-Fi module sets
+         * its SDIO part up again while it starts - it answers CMD5 early, then forgets the identification */
+        uint32_t delay = (power == 0) ? ctx->config.power_up_ms : 0u;
+        dmosi_thread_sleep(delay > SD_POWER_UP_DELAY_MS ? delay : SD_POWER_UP_DELAY_MS);
     }
     return ret;
 }
@@ -182,7 +197,7 @@ static int classify(dmsdio_card_info_t* card, bool v2)
 static int identify(struct dmdrvi_context* ctx, dmsdio_card_info_t* card)
 {
     bool v2 = false;
-    int ret = power_cycle(ctx);
+    int ret = dmsdio_ident_power_up(ctx);
     if (ret == 0)
     {
         ret = dmsdio_cmd_send(ctx, SD_CMD_GO_IDLE_STATE, 0, dmsdio_response_none, NULL);
@@ -392,7 +407,7 @@ static int identify_spi(struct dmdrvi_context* ctx, dmsdio_card_info_t* card)
 {
     bool v2 = false;
     dmsdio_response_t resp;
-    int ret = power_cycle(ctx);
+    int ret = dmsdio_ident_power_up(ctx);
     if (ret != 0)
     {
         note_empty(1, "the bus did not take the 74 clocks of the power-up", ret);
@@ -470,6 +485,16 @@ int dmsdio_ident_run(struct dmdrvi_context* ctx, dmsdio_card_info_t* card)
             return -ENODEV;     /* the bus and the chip select are not there yet */
         }
         int result = identify_spi(ctx, card);
+        if (result != 0)
+        {
+            card->type = dmsdio_card_type_none;
+        }
+        return result;
+    }
+
+    if (ctx->config.io_card)
+    {
+        int result = dmsdio_sdio_identify(ctx, card);
         if (result != 0)
         {
             card->type = dmsdio_card_type_none;

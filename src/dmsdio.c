@@ -87,6 +87,7 @@ static void free_bounce(struct dmdrvi_context* ctx)
 static void destroy_context(struct dmdrvi_context* ctx, bool port_ready)
 {
     dmsdio_detect_release(ctx);
+    dmsdio_power_release(ctx);
     if (port_ready)
     {
         dmsdio_host_set_power(ctx, false);
@@ -208,12 +209,15 @@ dmod_dmdrvi_dif_api_declaration(2.0, dmsdio, void, _friend_changed,
         dmsdio_unlock(context);
         return;
     }
-    if (strcmp(info->friend_role, "card_detect") != 0)
-    {
-        return;
-    }
     bool ready = (info->state == dmdrvi_dev_state_ready && info->node_path != NULL);
-    dmsdio_detect_set_cd_path(context, ready ? info->node_path : NULL);
+    if (strcmp(info->friend_role, "card_detect") == 0)
+    {
+        dmsdio_detect_set_cd_path(context, ready ? info->node_path : NULL);
+    }
+    else if (strcmp(info->friend_role, "card_power") == 0)
+    {
+        dmsdio_power_set_path(context, ready ? info->node_path : NULL);
+    }
 }
 
 dmod_dmdrvi_dif_api_declaration(2.0, dmsdio, void, _path_ready,
@@ -298,9 +302,9 @@ static int check_io(struct dmdrvi_context* ctx, const dmsdio_handle_t* h, const 
     {
         return -EINVAL;
     }
-    if (!h->is_card)
+    if (!h->is_card || ctx->config.io_card)
     {
-        return -ENOTSUP;
+        return -ENOTSUP;        /* the host node, or an SDIO card (its registers go through the io ioctls) */
     }
     return (h->flags == forbidden_flag) ? -EBADF : 0;
 }
@@ -350,7 +354,7 @@ dmod_dmdrvi_dif_api_declaration(2.0, dmsdio, int, _flush, ( dmdrvi_context_t con
     {
         return -EINVAL;
     }
-    if (!h->is_card)
+    if (!h->is_card || context->config.io_card)
     {
         return 0;
     }
@@ -444,6 +448,50 @@ static int card_ioctl(struct dmdrvi_context* ctx, const dmsdio_handle_t* h, int 
     }
 }
 
+/* Lock held. The registers of an SDIO card (card=io), on its card node. */
+static int io_ioctl(struct dmdrvi_context* ctx, const dmsdio_handle_t* h, int command, void* arg)
+{
+    if (!h->is_card || !ctx->config.io_card)
+    {
+        return -ENOTTY;
+    }
+    int ret = check_card_handle(ctx, h);
+    if (ret != 0)
+    {
+        return ret;
+    }
+    switch (command)
+    {
+        case dmsdio_ioctl_cmd_io_direct:
+            return dmsdio_sdio_direct(ctx, (dmsdio_io_direct_t*)arg);
+        case dmsdio_ioctl_cmd_io_extended:
+            return dmsdio_sdio_extended(ctx, (dmsdio_io_extended_t*)arg);
+        case dmsdio_ioctl_cmd_io_function:
+            return dmsdio_sdio_function(ctx, (const dmsdio_io_function_t*)arg);
+        default:
+            return -ENOTTY;
+    }
+}
+
+static bool is_io_ioctl(int command)
+{
+    return command == dmsdio_ioctl_cmd_io_direct || command == dmsdio_ioctl_cmd_io_extended ||
+           command == dmsdio_ioctl_cmd_io_function;
+}
+
+/* The wait for the interrupt of an SDIO card: the handle is checked under the lock, the wait runs without it */
+static int io_wait_ioctl(struct dmdrvi_context* ctx, const dmsdio_handle_t* h, const uint32_t* timeout_ms)
+{
+    if (!h->is_card || !ctx->config.io_card)
+    {
+        return -ENOTTY;
+    }
+    dmsdio_lock(ctx);
+    int ret = check_card_handle(ctx, h);
+    dmsdio_unlock(ctx);
+    return (ret == 0) ? dmsdio_sdio_wait_interrupt(ctx, *timeout_ms) : ret;
+}
+
 static bool is_block_ioctl(int command)
 {
     return command == DMDRVI_IOCTL_BLOCK_GET_INFO || command == DMDRVI_IOCTL_BLOCK_ERASE ||
@@ -498,14 +546,44 @@ dmod_dmdrvi_dif_api_declaration(2.0, dmsdio, int, _ioctl,
     {
         return h->is_card ? -ENOTTY : monitor_ioctl(context, command, arg);
     }
+    if (command == dmsdio_ioctl_cmd_card_reset)
+    {
+        if (!h->is_card)
+        {
+            return -ENOTTY;
+        }
+        dmsdio_lock(context);
+        int ret = check_card_handle(context, h);
+        if (ret == 0)
+        {
+            ret = dmsdio_card_reset(context);
+        }
+        dmsdio_unlock(context);
+        return ret;
+    }
     if (arg == NULL)
     {
         return -EINVAL;
     }
+    if (command == dmsdio_ioctl_cmd_io_wait_interrupt)
+    {
+        return io_wait_ioctl(context, h, (const uint32_t*)arg);
+    }
     dmsdio_lock(context);
-    int ret = is_block_ioctl(command)
-            ? (h->is_card ? card_ioctl(context, h, command, arg) : -ENOTTY)
-            : host_ioctl(context, h, command, arg);
+    int ret = 0;
+    if (is_io_ioctl(command))
+    {
+        ret = io_ioctl(context, h, command, arg);
+    }
+    else if (is_block_ioctl(command))
+    {
+        /* An SDIO card has no blocks: it is not a block device */
+        ret = (h->is_card && !context->config.io_card) ? card_ioctl(context, h, command, arg) : -ENOTTY;
+    }
+    else
+    {
+        ret = host_ioctl(context, h, command, arg);
+    }
     dmsdio_unlock(context);
     return ret;
 }

@@ -14,6 +14,7 @@ static const char *card_type_name(dmsdio_card_type_t type)
         case dmsdio_card_type_sdsc_v2: return "SDSC v2";
         case dmsdio_card_type_sdhc:    return "SDHC";
         case dmsdio_card_type_sdxc:    return "SDXC";
+        case dmsdio_card_type_sdio:    return "SDIO";
         default:                       return "none";
     }
 }
@@ -207,6 +208,60 @@ static int raw_test(void *card, unsigned mib)
     return failed;
 }
 
+/*
+ * An SDIO card (card=io): its registers, read-only. The CCCR byte by byte (CMD52), then the start of the common CIS twice - byte by byte
+ * and in one CMD53 - which must be the same bytes (the data path of the host), then one short wait for an interrupt.
+ */
+static int io_read(void *card, uint32_t address, uint8_t *value)
+{
+    dmsdio_io_direct_t io = { .function = 0, .write = false, .address = address };
+    int r = Dmod_Ioctl(card, dmsdio_ioctl_cmd_io_direct, &io);
+    *value = io.value;
+    return r;
+}
+
+static int sdio_test(const char *host_path, const dmsdio_card_info_t *ci)
+{
+    Dmod_Printf("SDIO card %04x:%04x, %u function(s), CCCR rev %u, SDIO rev %u, capability 0x%02x, %u-bit bus at %u Hz%s\n",
+                ci->io_manufacturer, ci->io_card_id, ci->io_functions, ci->io_cccr_revision, ci->io_sdio_revision,
+                ci->io_capability, (unsigned)ci->bus_width, (unsigned)ci->clock_hz, ci->high_speed ? ", high speed" : "");
+    char node[64];
+    Dmod_SnPrintf(node, sizeof(node), "%s/0", host_path);
+    void *card = Dmod_FileOpen(node, "r+");
+    if (card == NULL)
+    {
+        Dmod_Printf("sdtest: cannot open '%s'\n", node);
+        return 1;
+    }
+    int failed = 0;
+    uint8_t cccr[0x14];
+    for (uint32_t a = 0; a < sizeof(cccr); a++)
+        failed += io_read(card, a, &cccr[a]) != 0;
+    Dmod_Printf("CCCR:");
+    for (uint32_t a = 0; a < sizeof(cccr); a++)
+        Dmod_Printf(" %02x", cccr[a]);
+    Dmod_Printf("\n");
+
+    uint32_t cis = (uint32_t)cccr[0x09] | ((uint32_t)cccr[0x0A] << 8) | ((uint32_t)cccr[0x0B] << 16);
+    uint8_t direct[32], extended[32];
+    for (uint32_t i = 0; i < sizeof(direct); i++)
+        failed += io_read(card, cis + i, &direct[i]) != 0;
+    memset(extended, 0xA5, sizeof(extended));
+    dmsdio_io_extended_t x = { .function = 0, .write = false, .increment = true, .address = cis, .buffer = extended,
+                               .length = sizeof(extended) };
+    int r = Dmod_Ioctl(card, dmsdio_ioctl_cmd_io_extended, &x);
+    bool same = r == 0 && memcmp(direct, extended, sizeof(direct)) == 0;
+    Dmod_Printf("CIS at 0x%05x: CMD52 %02x %02x %02x %02x ..., CMD53 %s (%d)\n", (unsigned)cis, direct[0], direct[1], direct[2],
+                direct[3], same ? "the same bytes" : "DIFFERENT", r);
+    failed += !same;
+
+    uint32_t timeout = 100;
+    r = Dmod_Ioctl(card, dmsdio_ioctl_cmd_io_wait_interrupt, &timeout);
+    Dmod_Printf("interrupt within 100 ms: %d%s\n", r, r == 0 ? " (pending)" : (r == -116 ? " (none)" : ""));
+    Dmod_FileClose(card);
+    return failed;
+}
+
 int main(int argc, char *argv[])
 {
     if (argc < 2)
@@ -262,6 +317,13 @@ int main(int argc, char *argv[])
     {
         Dmod_FileClose(host);
         return 1;
+    }
+    if (ci.type == dmsdio_card_type_sdio)
+    {
+        failed = sdio_test(argv[1], &ci);
+        Dmod_FileClose(host);
+        Dmod_Printf("sdtest: %s\n", failed == 0 ? "done" : "FAILED");
+        return failed;
     }
     Dmod_Printf("%s, %u MiB (%u sectors), %s addressing, %u-bit bus at %u Hz%s%s\n", card_type_name(ci.type),
                 (unsigned)(ci.capacity_bytes >> 20), (unsigned)ci.block_count, ci.block_addressing ? "block" : "byte",
