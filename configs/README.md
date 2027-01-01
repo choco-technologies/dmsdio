@@ -12,6 +12,8 @@ configs/
 └── board/
     ├── elecrow-dis08070h/
     │   └── sdspi.ini       # microSD in the SPI mode on a bus of its own (bus=spi): dmspi + chip select + dmsdio in one group
+    ├── esp32p4-lcd8/
+    │   └── c6.ini          # the ESP32-C6 Wi-Fi module on slot 1 (card=io, 4-bit), its enable GPIO54 as card_power - for dmesphosted
     ├── t-deck-pro/
     │   └── sdspi.ini       # microSD in the SPI mode on the bus of the e-paper (bus=spi)
     ├── stm32f407g-disc1/
