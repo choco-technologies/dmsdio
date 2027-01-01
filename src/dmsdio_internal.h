@@ -48,7 +48,10 @@ typedef struct
     int                 d2_pin;
     int                 d3_pin;
     bool                spi_mode;               /**< The card is on an SPI bus (bus=spi): the transport is dmsdio_spi.c, not the port */
+    bool                io_card;                /**< An SDIO card (card=io): identified by CMD5, used through the io ioctls, no blocks */
     bool                cd_active_high;         /**< Card detect polarity */
+    uint32_t            power_off_ms;           /**< A power cycle keeps the card_power friend low so long */
+    uint32_t            power_up_ms;            /**< The card is left alone so long after its power came (card_power friend) */
     /* Presence monitoring policy - not used by the driver itself, handed to
      * the monitor service through DMDRVI_IOCTL_MONITOR_GET_POLICY. */
     dmdrvi_monitor_policy_t monitor;
@@ -75,6 +78,7 @@ struct dmdrvi_context
     uint32_t            announced_generation; /**< Card generation the announcement is for */
     dmosi_mutex_t       cd_lock;        /**< Guards cd_path (never held across bus work) */
     char*               cd_path;        /**< Card detect GPIO node, NULL = none */
+    char*               power_path;     /**< Card power GPIO node (friend_role card_power), NULL = none; under cd_lock */
     /* The SPI mode (config.spi_mode): the friends of dmdevfs and the state of the transport, see dmsdio_spi.c */
     char*               spi_path;       /**< dmspi node of the bus (friend_role spi) */
     char*               spi_cs_path;    /**< dmgpio output of the chip select of the card (friend_role sd_cs) */
@@ -82,6 +86,8 @@ struct dmdrvi_context
     uint32_t            spi_hz;         /**< Clock of the card's transfers */
     uint8_t*            spi_scratch;    /**< One block and its framing, internal RAM (dmsdio_spi.c) */
     bool                spi_multi_write;/**< A CMD25 is open: the stop is a token, not a CMD12 */
+    /* An SDIO card (config.io_card), see dmsdio_sdio.c */
+    uint16_t            io_block_size[DMSDIO_IO_FUNCTION_MAX + 1u]; /**< CMD53 block size of each function, as set in the card */
 };
 
 /** Open file handle - pins the card generation it was opened for. */
@@ -104,6 +110,9 @@ int  dmsdio_cmd_app(struct dmdrvi_context* ctx, uint8_t index, uint32_t arg,
                     dmsdio_response_type_t type, dmsdio_response_t* resp);
 int  dmsdio_cmd_data(struct dmdrvi_context* ctx, bool app, uint8_t index, uint32_t arg,
                      const dmsdio_data_t* data, dmsdio_response_t* resp);
+/* A command with a data phase and a short response that is not an R1 (the caller checks it, e.g. the R5 of CMD53) */
+int  dmsdio_cmd_transfer(struct dmdrvi_context* ctx, uint8_t index, uint32_t arg,
+                         const dmsdio_data_t* data, dmsdio_response_t* resp);
 int  dmsdio_cmd_status(struct dmdrvi_context* ctx, uint32_t* status);
 int  dmsdio_cmd_wait_ready(struct dmdrvi_context* ctx, uint32_t timeout_ms);
 int  dmsdio_cmd_stop(struct dmdrvi_context* ctx);
@@ -130,6 +139,17 @@ bool dmsdio_spi_friends_there(const struct dmdrvi_context* ctx);
 
 /* --- dmsdio_ident.c: identification and bus negotiation --- */
 int  dmsdio_ident_run(struct dmdrvi_context* ctx, dmsdio_card_info_t* card);
+/* Power cycle, 1-bit bus, identification clock, the power-up delay */
+int  dmsdio_ident_power_up(struct dmdrvi_context* ctx);
+
+/* --- dmsdio_sdio.c: SDIO cards (card=io) --- */
+int  dmsdio_sdio_identify(struct dmdrvi_context* ctx, dmsdio_card_info_t* card);
+int  dmsdio_sdio_verify(struct dmdrvi_context* ctx);
+int  dmsdio_sdio_direct(struct dmdrvi_context* ctx, dmsdio_io_direct_t* io);
+int  dmsdio_sdio_extended(struct dmdrvi_context* ctx, dmsdio_io_extended_t* io);
+int  dmsdio_sdio_function(struct dmdrvi_context* ctx, const dmsdio_io_function_t* io);
+/* Without the lock held */
+int  dmsdio_sdio_wait_interrupt(struct dmdrvi_context* ctx, uint32_t timeout_ms);
 
 /* --- dmsdio_xfer.c: block transfers, erase and recovery --- */
 int  dmsdio_xfer_read(struct dmdrvi_context* ctx, uint64_t lba, void* buf, uint32_t count);
@@ -143,9 +163,17 @@ int  dmsdio_io_erase_range(struct dmdrvi_context* ctx, const dmdrvi_block_range_
 
 /* --- dmsdio_card.c: attach/detach bookkeeping --- */
 int  dmsdio_card_scan(struct dmdrvi_context* ctx);
+/* The card identified again from its power cycle (dmsdio_ioctl_cmd_card_reset) */
+int  dmsdio_card_reset(struct dmdrvi_context* ctx);
 void dmsdio_card_detach(struct dmdrvi_context* ctx);
 int  dmsdio_card_lost(struct dmdrvi_context* ctx, int error);
 bool dmsdio_card_attached(const struct dmdrvi_context* ctx);
+
+/* --- dmsdio_power.c: the card power pin (friend_role card_power) --- */
+void dmsdio_power_set_path(struct dmdrvi_context* ctx, const char* path);
+/* The card's power on or off: -ENOENT without the friend */
+int  dmsdio_power_card(struct dmdrvi_context* ctx, bool on);
+void dmsdio_power_release(struct dmdrvi_context* ctx);
 
 /* --- dmsdio_detect.c: card detect pin --- */
 void dmsdio_detect_set_cd_path(struct dmdrvi_context* ctx, const char* path);

@@ -10,7 +10,7 @@
 
 /**
  * @file dmsdio.h
- * @brief Public API of the dmsdio SD memory card driver.
+ * @brief Public API of the dmsdio SD card driver (SD memory cards and, with card=io, SDIO cards).
  *
  * The device itself is used through the dmdrvi 2.0 interface (a persistent
  * host node /dev/dmsdioN plus a hot-plugged card node /dev/dmsdioN/0), see

@@ -76,6 +76,22 @@ Waits until the card is back in the transfer state and ready for data.
 `dmdrvi_stat()` on the card node reports the full 64-bit capacity as
 `size` (`0444` when the card is write protected, `0666` otherwise).
 
+## SDIO cards
+
+With `card=io` (see [configuration.md](configuration.md#sdio-cards)) the card node of an SDIO card takes the io ioctls of
+`dmsdio_types.h` instead of the block ones:
+
+| Command | Argument | What it does |
+|---------|----------|--------------|
+| `dmsdio_ioctl_cmd_io_direct` | `dmsdio_io_direct_t*` | One register (CMD52): read, write, or write and read back (`read_after_write`) |
+| `dmsdio_ioctl_cmd_io_extended` | `dmsdio_io_extended_t*` | Bytes (CMD53), cut into blocks of the function's block size (block mode, when the card has it) and a byte transfer of the rest; `increment` moves each piece to the next address, without it all go to the same one (a FIFO). Any buffer: what the host cannot move directly is bounced |
+| `dmsdio_ioctl_cmd_io_function` | `dmsdio_io_function_t*` | Enables a function (IOEx, waits for IORx) with its interrupt (IENx, IENM), or disables it; sets its block size (FBR) when non-zero |
+| `dmsdio_ioctl_cmd_io_wait_interrupt` | `uint32_t*` (ms) | Waits for the card's interrupt without the lock of the device: 0, or `-ETIMEDOUT`. The host's detection of DAT1 (`_io_interrupt_wait` of the port) or, where the port has none, the CCCR's INT_PENDING polled |
+| `dmsdio_ioctl_cmd_card_reset` | unused | Detaches the card (its power off) and identifies it again; the node stays, the handles go stale (`-ESTALE`) |
+
+`dmsdio_ioctl_cmd_card_reset` works for a memory card too. `dmsdio_card_info_t` has the `io_*` fields of an SDIO card (functions,
+CCCR/SDIO revisions, capability, MANFID).
+
 ## Host node (`/dev/dmsdioN`)
 
 Data transfers return `-ENOTSUP`; `stat` reports size 0.

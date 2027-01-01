@@ -433,3 +433,10 @@ dmod_dmsdio_port_api_declaration(1.0, void, _abort, ( dmsdio_instance_t instance
     st->cmd_busy = false;
     drain_semaphore(st);
 }
+
+/* The interrupt of an SDIO card (SDIOIT) is not taken by this port: the core polls the card's CCCR instead */
+dmod_dmsdio_port_api_declaration(1.0, int, _io_interrupt_wait, ( dmsdio_instance_t instance, uint32_t timeout_ms ))
+{
+    (void)timeout_ms;
+    return (get_ready_state(instance) != NULL) ? -ENOTSUP : -ENODEV;
+}

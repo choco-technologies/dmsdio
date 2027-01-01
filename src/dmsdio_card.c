@@ -26,6 +26,7 @@ static const char* type_name(dmsdio_card_type_t type)
         case dmsdio_card_type_sdsc_v2: return "SDSC v2";
         case dmsdio_card_type_sdhc:    return "SDHC";
         case dmsdio_card_type_sdxc:    return "SDXC";
+        case dmsdio_card_type_sdio:    return "SDIO";
         default:                       return "none";
     }
 }
@@ -92,6 +93,7 @@ static int attach(struct dmdrvi_context* ctx)
     if (ret != 0)
     {
         dmsdio_host_set_power(ctx, false);
+        (void)dmsdio_power_card(ctx, false);
         /* An empty slot is not an error - keep the last real one. */
         ctx->last_error = (ret == -ENODEV) ? previous_error : ret;
         if (ret != -ENODEV)
@@ -105,6 +107,14 @@ static int attach(struct dmdrvi_context* ctx)
     card.generation = ctx->generation;
     ctx->card = card;
     ctx->last_error = 0;
+    if (card.type == dmsdio_card_type_sdio)
+    {
+        DMOD_LOG_INFO("dmsdio%u: SDIO card %04x:%04x, %u function(s), SDIO rev %u, %u-bit, %u Hz%s\n",
+                      (unsigned)ctx->config.major, (unsigned)card.io_manufacturer, (unsigned)card.io_card_id,
+                      (unsigned)card.io_functions, (unsigned)card.io_sdio_revision, (unsigned)card.bus_width,
+                      (unsigned)card.clock_hz, card.high_speed ? " (High Speed)" : "");
+        return 0;
+    }
     DMOD_LOG_INFO("dmsdio%u: %s card, %lu blocks, %u-bit, %u Hz%s\n",
                   (unsigned)ctx->config.major, type_name(card.type),
                   (unsigned long)card.block_count, (unsigned)card.bus_width,
@@ -121,6 +131,7 @@ void dmsdio_card_detach(struct dmdrvi_context* ctx)
     memset(&ctx->card, 0, sizeof(ctx->card));
     ctx->generation++;
     dmsdio_host_set_power(ctx, false);
+    (void)dmsdio_power_card(ctx, false);
     DMOD_LOG_INFO("dmsdio%u: card removed\n", (unsigned)ctx->config.major);
 }
 
@@ -131,17 +142,18 @@ int dmsdio_card_lost(struct dmdrvi_context* ctx, int error)
     return error;
 }
 
-/* A card that still answers CMD13 with our RCA is the same card. */
+/* A card that still answers CMD13 with our RCA is the same card (an SDIO card: its CCCR still reads, twice tried). */
 static int verify(struct dmdrvi_context* ctx)
 {
     uint32_t status = 0;
-    int ret = dmsdio_cmd_status(ctx, &status);
-    if (ret != 0)
+    int ret = ctx->config.io_card ? dmsdio_sdio_verify(ctx) : dmsdio_cmd_status(ctx, &status);
+    if (ret != 0 && !ctx->config.io_card)
     {
         ret = dmsdio_cmd_status(ctx, &status);
     }
     if (ret != 0)
     {
+        DMOD_LOG_WARN("dmsdio%u: the card stopped answering (%d)\n", (unsigned)ctx->config.major, ret);
         dmsdio_card_lost(ctx, -ENODEV);
         return -ENODEV;
     }
@@ -165,6 +177,22 @@ static int settle(struct dmdrvi_context* ctx)
     {
         /* Card detect says present but the old card vanished: a new one? */
         ret = attach(ctx);
+    }
+    return ret;
+}
+
+/*
+ * dmsdio_ioctl_cmd_card_reset: the card is detached (its power off) and identified again (a power cycle). Its node stays and now stands
+ * for the new identification (no withdrawal and new announcement - the one who asked opens it again); handles of the old one go stale.
+ * When no card answers, the next REFRESH withdraws the node.
+ */
+int dmsdio_card_reset(struct dmdrvi_context* ctx)
+{
+    dmsdio_card_detach(ctx);
+    int ret = attach(ctx);
+    if (ret == 0 && ctx->card_announced)
+    {
+        ctx->announced_generation = ctx->card.generation;
     }
     return ret;
 }

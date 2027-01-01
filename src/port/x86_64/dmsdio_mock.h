@@ -8,7 +8,8 @@
  * @brief Control interface of the x86_64 mock SD card (tests only).
  *
  * The x86_64 dmsdio_port does not drive hardware: it simulates an SD
- * memory card at the command level (card state machine, OCR/CID/CSD/SCR/
+ * memory card (or, inserted as dmsdio_card_type_sdio, an I/O-only SDIO card
+ * with two functions: mock_sdio.c) at the command level (card state machine, OCR/CID/CSD/SCR/
  * SD Status registers, CMD6 switch status, sparse block storage) so the
  * complete protocol in the core module can be exercised on a CI runner.
  * These functions exist only in the x86_64 port.

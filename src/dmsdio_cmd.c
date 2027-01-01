@@ -121,6 +121,14 @@ int dmsdio_cmd_data(struct dmdrvi_context* ctx, bool app, uint8_t index, uint32_
     return ret != 0 ? ret : r1_errno(resp->words[0]);
 }
 
+int dmsdio_cmd_transfer(struct dmdrvi_context* ctx, uint8_t index, uint32_t arg,
+                        const dmsdio_data_t* data, dmsdio_response_t* resp)
+{
+    dmsdio_response_t local = { { 0 }, 0 };
+    dmsdio_command_t cmd = { index, arg, dmsdio_response_short };
+    return execute(ctx, &cmd, data, resp != NULL ? resp : &local);
+}
+
 int dmsdio_cmd_status(struct dmdrvi_context* ctx, uint32_t* status)
 {
     dmsdio_response_t resp;

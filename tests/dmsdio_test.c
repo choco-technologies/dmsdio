@@ -909,3 +909,161 @@ DMOD_TEST_STEP(dmsdio_decode_scr_and_ssr)
     DMOD_TEST_EXPECT_EQ(ssr.au_size_bytes, 8u * 1024u * 1024u);
     DMOD_TEST_EXPECT_TRUE(ssr.discard_supported);
 }
+
+/* ======================================================================
+ *  SDIO cards (card=io): the mock's I/O card with two functions
+ * ====================================================================== */
+
+static int io_direct(bool write, uint8_t function, uint32_t address, uint8_t* value)
+{
+    dmsdio_io_direct_t io = { .function = function, .write = write, .read_after_write = write, .address = address, .value = *value };
+    int ret = g_drv.ioctl(g_ctx, g_card, dmsdio_ioctl_cmd_io_direct, &io);
+    *value = io.value;
+    return ret;
+}
+
+static int io_extended(bool write, uint8_t function, uint32_t address, void* buffer, uint32_t length)
+{
+    dmsdio_io_extended_t io = { .function = function, .write = write, .increment = true, .address = address, .buffer = buffer,
+                                .length = length };
+    return g_drv.ioctl(g_ctx, g_card, dmsdio_ioctl_cmd_io_extended, &io);
+}
+
+static int io_function(uint8_t function, bool enable, uint16_t block_size)
+{
+    dmsdio_io_function_t io = { .function = function, .enable = enable, .block_size = block_size };
+    return g_drv.ioctl(g_ctx, g_card, dmsdio_ioctl_cmd_io_function, &io);
+}
+
+DMOD_TEST_STEP(dmsdio_identifies_sdio_card)
+{
+    g_available = 0;
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    dmsdio_card_info_t ci = card_info();
+    DMOD_TEST_EXPECT_TRUE(host_info().card_attached);
+    DMOD_TEST_EXPECT_EQ(ci.type, dmsdio_card_type_sdio);
+    DMOD_TEST_EXPECT_EQ(ci.io_functions, 2);
+    DMOD_TEST_EXPECT_EQ(ci.io_cccr_revision, 2);
+    DMOD_TEST_EXPECT_EQ(ci.io_sdio_revision, 3);
+    DMOD_TEST_EXPECT_EQ(ci.io_manufacturer, 0x0292);
+    DMOD_TEST_EXPECT_EQ(ci.io_card_id, 0x2011);
+    DMOD_TEST_EXPECT_EQ(ci.bus_width, dmsdio_bus_width_4bit);
+    DMOD_TEST_EXPECT_TRUE(ci.high_speed);
+    DMOD_TEST_EXPECT_EQ(ci.capacity_bytes, 0u);
+    DMOD_TEST_EXPECT_EQ(g_available, 1);
+    DMOD_TEST_EXPECT_NOT_NULL(g_card);
+}
+
+DMOD_TEST_STEP(dmsdio_memory_card_is_not_an_sdio_card)
+{
+    g_available = 0;
+    use_card(dmsdio_card_type_sdhc, "card=io\n");
+    DMOD_TEST_EXPECT_FALSE(host_info().card_attached);
+    DMOD_TEST_EXPECT_EQ(g_available, 0);
+}
+
+DMOD_TEST_STEP(dmsdio_sdio_card_is_not_a_block_device)
+{
+    uint8_t buf[BLK];
+    dmdrvi_block_info_t info;
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    DMOD_TEST_EXPECT_EQ(card_read(buf, sizeof(buf), 0), -ENOTSUP);
+    DMOD_TEST_EXPECT_EQ(card_write(buf, sizeof(buf), 0), -ENOTSUP);
+    DMOD_TEST_EXPECT_EQ(g_drv.ioctl(g_ctx, g_card, DMDRVI_IOCTL_BLOCK_GET_INFO, &info), -ENOTTY);
+}
+
+DMOD_TEST_STEP(dmsdio_sdio_direct_reads_and_writes_registers)
+{
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    uint8_t value = 0;
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x00, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x32);
+    value = 0xA5;
+    DMOD_TEST_EXPECT_EQ(io_direct(true, 1, 0x40, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0xA5);                                   /* read after write */
+    value = 0;
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 1, 0x40, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0xA5);
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 3, 0x00, &value), -EINVAL);    /* no function 3 */
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 1, 0x20000, &value), -EINVAL); /* 17 bits of address */
+}
+
+DMOD_TEST_STEP(dmsdio_sdio_function_is_enabled_with_its_block_size)
+{
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    uint8_t value = 0;
+    DMOD_TEST_EXPECT_EQ(io_function(1, true, 512), 0);
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x02, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x02);                                   /* IOE1 */
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x04, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x03);                                   /* IEN1 + IENM */
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x110, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x00);
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x111, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x02);                                   /* 512 */
+    DMOD_TEST_EXPECT_EQ(io_function(1, false, 0), 0);
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x02, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x00);
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x04, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x00);                                   /* no function left: IENM off too */
+    DMOD_TEST_EXPECT_EQ(io_function(0, true, 0), -EINVAL);
+}
+
+DMOD_TEST_STEP(dmsdio_sdio_extended_moves_blocks_and_bytes)
+{
+    uint8_t out[200], in[200];
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    DMOD_TEST_EXPECT_EQ(io_function(1, true, 64), 0);
+    fill(out, sizeof(out), 0x31);
+    stats(true);
+    DMOD_TEST_EXPECT_EQ(io_extended(true, 1, 0x100, out, sizeof(out)), 0);     /* 3 blocks of 64 and 8 bytes */
+    DMOD_TEST_EXPECT_EQ(stats(false).commands[53], 2u);
+    memset(in, 0, sizeof(in));
+    DMOD_TEST_EXPECT_EQ(io_extended(false, 1, 0x100, in, sizeof(in)), 0);
+    DMOD_TEST_EXPECT_TRUE(bytes_equal(out, in, sizeof(in)));
+    uint8_t value = 0;
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 1, 0x100 + 199, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, out[199]);
+}
+
+DMOD_TEST_STEP(dmsdio_sdio_extended_needs_an_enabled_function)
+{
+    uint8_t buf[16];
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    DMOD_TEST_EXPECT_EQ(io_extended(false, 2, 0, buf, sizeof(buf)), -EINVAL);
+}
+
+DMOD_TEST_STEP(dmsdio_sdio_interrupt_is_polled_without_the_host)
+{
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    uint32_t timeout = 30;
+    DMOD_TEST_EXPECT_EQ(g_drv.ioctl(g_ctx, g_card, dmsdio_ioctl_cmd_io_wait_interrupt, &timeout), -ETIMEDOUT);
+    DMOD_TEST_EXPECT_EQ(g_drv.ioctl(g_ctx, g_host, dmsdio_ioctl_cmd_io_wait_interrupt, &timeout), -ENOTTY);
+}
+
+DMOD_TEST_STEP(dmsdio_sdio_card_reset_identifies_it_again)
+{
+    use_card(dmsdio_card_type_sdio, "card=io\n");
+    g_unavailable = 0;
+    uint32_t before = card_info().generation;
+    DMOD_TEST_EXPECT_EQ(io_function(1, true, 64), 0);
+    DMOD_TEST_EXPECT_EQ(g_drv.ioctl(g_ctx, g_card, dmsdio_ioctl_cmd_card_reset, NULL), 0);
+    uint8_t value = 0;
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x00, &value), -ESTALE);    /* the old handle */
+    open_card();
+    DMOD_TEST_EXPECT_NOT_NULL(g_card);
+    DMOD_TEST_EXPECT_TRUE(card_info().generation != before);
+    DMOD_TEST_EXPECT_EQ(io_direct(false, 0, 0x02, &value), 0);
+    DMOD_TEST_EXPECT_EQ(value, 0x00);                                   /* the card started over: no function enabled */
+    DMOD_TEST_EXPECT_EQ(g_unavailable, 0);                              /* the node stayed */
+}
+
+DMOD_TEST_STEP(dmsdio_rejects_sdio_card_on_spi_bus)
+{
+    stop_driver();
+    dmini_context_t ini = dmini_create();
+    dmini_parse_string(ini, "[dmsdio]\ninstance=1\nbus=spi\ncard=io\n");
+    dmdrvi_context_t ctx = g_drv.create(ini, &g_host_num);
+    dmini_destroy(ini);
+    DMOD_TEST_EXPECT_NULL(ctx);
+}

@@ -72,6 +72,7 @@
 #define SDMMC_INT_HLE                   (1UL << 12)
 #define SDMMC_INT_SBE                   (1UL << 13)
 #define SDMMC_INT_EBE                   (1UL << 15)
+#define SDMMC_INT_SDIO0                 (1UL << 16) /* the interrupt of an SDIO card in slot 0 (DAT1 low) */
 
 /* STATUS */
 #define SDMMC_STATUS_DATA_BUSY          (1UL << 9)

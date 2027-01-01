@@ -130,6 +130,7 @@ typedef enum
     dmsdio_card_type_sdsc_v2,       /**< SD 2.0+ standard capacity, byte addressed */
     dmsdio_card_type_sdhc,          /**< High capacity (<= 32 GiB), block addressed */
     dmsdio_card_type_sdxc,          /**< Extended capacity (> 32 GiB), block addressed */
+    dmsdio_card_type_sdio,          /**< SDIO card (I/O functions, no memory): configured with card=io */
 } dmsdio_card_type_t;
 
 /** Decoded Card Identification register (CID). */
@@ -201,6 +202,13 @@ typedef struct
     bool                write_protected;    /**< CSD write protection active */
     dmsdio_bus_width_t  bus_width;          /**< Negotiated data bus width */
     uint32_t            clock_hz;           /**< Actual bus clock */
+    /* An SDIO card (type dmsdio_card_type_sdio); the memory fields above stay zero for it */
+    uint8_t             io_functions;       /**< I/O functions of the card (1-7), from its CMD5 response */
+    uint8_t             io_cccr_revision;   /**< CCCR format version (CCCR 0x00 bits 3:0) */
+    uint8_t             io_sdio_revision;   /**< SDIO specification version (CCCR 0x00 bits 7:4) */
+    uint8_t             io_capability;      /**< Card Capability register (CCCR 0x08) */
+    uint16_t            io_manufacturer;    /**< TPLMID_MANF of the common CIS (MANFID tuple), 0 if absent */
+    uint16_t            io_card_id;         /**< TPLMID_CARD of the common CIS */
 } dmsdio_card_info_t;
 
 /** Host controller state, see dmsdio_ioctl_cmd_get_host_info. */
@@ -232,6 +240,66 @@ typedef enum
     dmsdio_ioctl_cmd_get_host_info = DMSDIO_IOCTL_BASE,
     /** arg: dmsdio_card_info_t* (host and card nodes, -ENODEV without a card) */
     dmsdio_ioctl_cmd_get_card_info,
+    /** arg: dmsdio_io_direct_t* - one register of an SDIO card (CMD52); card node of an SDIO card only */
+    dmsdio_ioctl_cmd_io_direct,
+    /** arg: dmsdio_io_extended_t* - bytes from/to an SDIO card (CMD53); card node of an SDIO card only */
+    dmsdio_ioctl_cmd_io_extended,
+    /** arg: dmsdio_io_function_t* - enables or disables a function, its interrupt and its block size */
+    dmsdio_ioctl_cmd_io_function,
+    /**
+     * arg: uint32_t* (the timeout in ms) - waits for the interrupt of the card: 0 when a function interrupts, -ETIMEDOUT. The lock of
+     * the device is not held meanwhile: other calls (the CMD52 that serves the function) go on. Which function interrupted is in the
+     * CCCR (INT_PENDING, 0x05); the interrupt is seen again only after its function was served.
+     */
+    dmsdio_ioctl_cmd_io_wait_interrupt,
+    /**
+     * arg: unused (may be NULL) - the card is powered off and identified again (a power cycle through the card_power friend, when the
+     * board has one). Card node only. The node stays; the handle used for it, and every other one of the card, goes stale (-ESTALE):
+     * open the card node again. Returns the result of the new identification (-ENODEV: no card answered).
+     */
+    dmsdio_ioctl_cmd_card_reset,
 } dmsdio_ioctl_cmd_t;
+
+/* ======================================================================
+ *  SDIO cards (card=io): the I/O functions through the card node
+ * ====================================================================== */
+
+/** Function numbers: 0 is the common part (CCCR, FBR, CIS), 1-7 the card's I/O functions. */
+#define DMSDIO_IO_FUNCTION_MAX      7u
+/** The register address space of a function: 17 bits. */
+#define DMSDIO_IO_ADDRESS_MAX       0x1FFFFu
+
+/** One register, dmsdio_ioctl_cmd_io_direct (IO_RW_DIRECT, CMD52). */
+typedef struct
+{
+    uint8_t     function;           /**< 0-7 */
+    bool        write;              /**< Write `value` (else read) */
+    bool        read_after_write;   /**< A write returns the register read back in `value` */
+    uint32_t    address;            /**< 0 - DMSDIO_IO_ADDRESS_MAX */
+    uint8_t     value;              /**< In: the byte written, out: the byte read */
+} dmsdio_io_direct_t;
+
+/**
+ * Bytes, dmsdio_ioctl_cmd_io_extended (IO_RW_EXTENDED, CMD53). The driver cuts the request into block transfers of the function's block
+ * size (when the card supports the block mode) and a byte transfer of the rest; with `increment` each piece goes to the address after
+ * the previous one, without it (a FIFO) all go to `address`.
+ */
+typedef struct
+{
+    uint8_t     function;           /**< 0-7 */
+    bool        write;              /**< Write `buffer` (else read into it) */
+    bool        increment;          /**< Incrementing addresses (else a fixed address) */
+    uint32_t    address;            /**< 0 - DMSDIO_IO_ADDRESS_MAX */
+    void*       buffer;             /**< Any memory: the driver bounces what the host cannot move directly */
+    uint32_t    length;             /**< Bytes (>= 1) */
+} dmsdio_io_extended_t;
+
+/** A function's switch, dmsdio_ioctl_cmd_io_function. */
+typedef struct
+{
+    uint8_t     function;           /**< 1-7 */
+    bool        enable;             /**< Enable the function (IOEx, waits for IORx) and its interrupt (IENx, IENM); or disable both */
+    uint16_t    block_size;         /**< The function's block size for CMD53 (FBR), 1-2048; 0 keeps it */
+} dmsdio_io_function_t;
 
 #endif /* DMSDIO_TYPES_H */

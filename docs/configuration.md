@@ -36,10 +36,30 @@ poll_interval_ms=0
 | `monitor_event_handler` | none | dmhaman handler name the card-detect GPIO's `interrupt_handler` points to (at most 31 characters) |
 | `monitor_settle_ms` | `50` | Quiet time after the last card detect edge before the card is re-checked |
 | `poll_interval_ms` | `1000` | Periodic presence re-check; `0` disables it |
+| `card` | `memory` | `memory`: an SD memory card (the block device). `io`: an SDIO card, see [SDIO cards](#sdio-cards) |
+| `power_off_ms` | `10` | With a `card_power` friend: how long a power cycle keeps the card off |
+| `power_up_ms` | `2` | With a `card_power` friend: how long the card is left alone after its power came, before the first command |
 
 The last three keys are the dmdrvi monitor policy, under the names dmdrvi
 prescribes for every driver: dmsdio does not act on them itself, it hands
 them out through `DMDRVI_IOCTL_MONITOR_GET_POLICY` (see below).
+
+## SDIO cards
+
+With `card=io` the card is an SDIO card - an I/O device such as an SDIO Wi-Fi module, not memory: it is identified by CMD5 (its OCR
+and its number of functions), CMD3 and CMD7, its common registers (CCCR) decide the 4-bit bus and the High Speed mode, the block size of
+each function is read from its FBR and the manufacturer from the MANFID tuple of its CIS. The card node is not a block device (read and
+write are `-ENOTSUP`, the block ioctls `-ENOTTY`): whoever uses the card reaches its registers through the io ioctls of the card node
+(see [api-reference.md](api-reference.md#sdio-cards)). Only on the SD bus (`bus=sdio`). The functions stay disabled until the user
+enables them.
+
+## Card power
+
+An optional dmgpio output of the friends group with `friend_role=card_power` powers the card, or holds it in its reset: high = on. Every
+identification starts with a power cycle through it (`power_off_ms` off, then on, then `power_up_ms` before the first command); a
+detached card is left off. An SDIO Wi-Fi module needs it: its SDIO part answers only when the module started after the host's bus, and
+its firmware may set the SDIO part up again while it starts (the ESP32-C6 of the Waveshare ESP32-P4 board: `power_up_ms=1500`, what
+ESP-IDF's ESP-Hosted host waits after that reset).
 
 ## SPI mode
 

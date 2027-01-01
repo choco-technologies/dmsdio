@@ -98,6 +98,28 @@ dmod_dmsdio_port_api(1.0, dmsdio_status_t, _execute,
  */
 dmod_dmsdio_port_api(1.0, void, _abort, ( dmsdio_instance_t instance ));
 
+/* --- SDIO cards --- */
+
+/**
+ * @brief Wait for the interrupt of an SDIO card.
+ *
+ * An SDIO card asks for attention by pulling DAT1 low (on a 4-bit bus only
+ * between the data phases). The call arms the detection of the host and
+ * returns as soon as the interrupt is seen - at once when it is pending
+ * already. The detection is disarmed again before the call returns: the
+ * line stays low until the card's function is served, so the next call
+ * comes after that.
+ *
+ * Made without the core's lock, concurrently with _execute() of the same
+ * instance (the CMD52 that serves the interrupt): it must not touch the
+ * state of a command or of a data phase.
+ *
+ * @return 0 when the interrupt came, -ETIMEDOUT after @p timeout_ms without
+ * it, -ENOTSUP when the host cannot see it (the core then polls the
+ * card's CCCR instead), another negative errno on an invalid instance.
+ */
+dmod_dmsdio_port_api(1.0, int, _io_interrupt_wait, ( dmsdio_instance_t instance, uint32_t timeout_ms ));
+
 /* --- Buffers --- */
 
 /**

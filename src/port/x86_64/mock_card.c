@@ -39,6 +39,10 @@ void mock_card_reset(mock_host_t* host)
     host->status_errors = 0;
     host->stats.card_bus_4bit   = false;
     host->stats.card_high_speed = false;
+    if (host->type == dmsdio_card_type_sdio)
+    {
+        mock_sdio_reset(host);
+    }
 }
 
 static uint32_t r1(const mock_host_t* host, uint32_t state)
@@ -418,6 +422,15 @@ dmsdio_status_t mock_card_execute(mock_host_t* host, const dmsdio_command_t* cmd
     {
         /* Nothing answers - which only shows for commands expecting a response. */
         return (cmd->response == dmsdio_response_none) ? dmsdio_status_ok : dmsdio_status_cmd_timeout;
+    }
+    if (host->type == dmsdio_card_type_sdio)
+    {
+        if (host->io_state != 2u && host->clock_hz > MOCK_IDENT_CLOCK_HZ)
+        {
+            return dmsdio_status_cmd_crc;   /* identification must run at <= 400 kHz */
+        }
+        host->stats.commands[cmd->index & 63u]++;
+        return mock_sdio_command(host, cmd, data, resp);
     }
     if (host->state <= ST_IDENT && host->clock_hz > MOCK_IDENT_CLOCK_HZ)
     {

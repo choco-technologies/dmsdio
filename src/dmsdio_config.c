@@ -12,6 +12,8 @@
 #define DEFAULT_BOUNCE_BLOCKS       8
 #define DEFAULT_SETTLE_MS           50
 #define DEFAULT_POLL_INTERVAL_MS    1000
+#define DEFAULT_POWER_OFF_MS        10
+#define DEFAULT_POWER_UP_MS         2
 #define MAX_RETRIES                 16
 
 /*
@@ -110,6 +112,22 @@ static int read_bus(dmini_context_t ini, const char* section, dmsdio_config_t* c
         return -EINVAL;
     }
 
+    const char* card = dmini_get_string(ini, section, "card", "memory");
+    if (strcmp(card, "io") == 0)
+    {
+        c->io_card = true;
+    }
+    else if (strcmp(card, "memory") != 0)
+    {
+        DMOD_LOG_ERROR("dmsdio: card must be memory or io in [%s]\n", label(section));
+        return -EINVAL;
+    }
+    if (c->io_card && c->spi_mode)
+    {
+        DMOD_LOG_ERROR("dmsdio: an SDIO card (card=io) is supported on the SD bus only, not with bus=spi, in [%s]\n", label(section));
+        return -EINVAL;
+    }
+
     if (instance < 1 || instance > 255 || (width != 1 && width != 4) ||
         c->max_clock_hz < 400000u || c->max_blocks_per_transfer == 0 || c->bounce_blocks == 0)
     {
@@ -138,6 +156,8 @@ static int read_card_detect(dmini_context_t ini, const char* section, dmsdio_con
         return -EINVAL;
     }
     c->cd_active_high = strcmp(level, "high") == 0;
+    c->power_off_ms = read_u32(ini, section, "power_off_ms", DEFAULT_POWER_OFF_MS);
+    c->power_up_ms  = read_u32(ini, section, "power_up_ms", DEFAULT_POWER_UP_MS);
     return 0;
 }
 

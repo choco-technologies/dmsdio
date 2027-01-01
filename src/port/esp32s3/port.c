@@ -50,6 +50,7 @@ typedef struct
     bool            routed;
     uint32_t        clock_khz;
     dmosi_semaphore_t done;
+    dmosi_semaphore_t io_irq;                   /* the SDIO interrupt of the card came */
     volatile uint32_t rint;                     /* flags of RINTSTS gathered by the interrupt */
     volatile uint32_t idsts;                    /* the same of IDSTS */
     uint32_t       *desc;                       /* DESC_COUNT * 4 words, internal RAM */
@@ -274,8 +275,17 @@ static void data_timeout_set(void)
 
 static void sdmmc_irq(void)
 {
-    uint32_t pending = SDMMC_REG(SDMMC_MINTSTS) & 0xFFFFUL;
+    uint32_t pending = SDMMC_REG(SDMMC_MINTSTS) & (0xFFFFUL | SDMMC_INT_SDIO0);
     uint32_t dma = SDMMC_REG(SDMMC_IDSTS);
+
+    if ((pending & SDMMC_INT_SDIO0) != 0U)
+    {
+        /* Level: the card holds DAT1 low until it is served - the detection is disarmed here, the waiter clears the flag */
+        SDMMC_REG(SDMMC_INTMASK) &= ~SDMMC_INT_SDIO0;
+        if (host.io_irq != NULL)
+            (void)dmosi_semaphore_post(host.io_irq, 1);
+        pending &= ~SDMMC_INT_SDIO0;
+    }
 
     SDMMC_REG(SDMMC_RINTSTS) = pending;
     SDMMC_REG(SDMMC_IDSTS) = dma;
@@ -342,14 +352,18 @@ dmod_dmsdio_port_api_declaration(1.0, int, _host_init, ( dmsdio_instance_t insta
         return -EBUSY;
 
     host.done = dmosi_semaphore_create(0, 8);
+    host.io_irq = dmosi_semaphore_create(0, 1);
     dmheap_context_t *heap = dmheap_get_context_by_name(DMA_HEAP_NAME);
     host.desc = (heap != NULL) ? dmheap_aligned_alloc(heap, DESC_ALIGNMENT, DESC_COUNT * SDMMC_DESC_BYTES, "dmsdio_port")
                                : Dmod_AlignedMalloc(DESC_COUNT * SDMMC_DESC_BYTES, DESC_ALIGNMENT);
-    if (host.done == NULL || host.desc == NULL)
+    if (host.done == NULL || host.io_irq == NULL || host.desc == NULL)
     {
         if (host.done != NULL)
             dmosi_semaphore_destroy(host.done);
+        if (host.io_irq != NULL)
+            dmosi_semaphore_destroy(host.io_irq);
         host.done = NULL;
+        host.io_irq = NULL;
         return -ENOMEM;
     }
 
@@ -364,7 +378,9 @@ dmod_dmsdio_port_api_declaration(1.0, int, _host_init, ( dmsdio_instance_t insta
     {
         DMOD_LOG_ERROR("dmsdio_port: the SD/MMC host does not leave the reset\n");
         dmosi_semaphore_destroy(host.done);
+        dmosi_semaphore_destroy(host.io_irq);
         host.done = NULL;
+        host.io_irq = NULL;
         return -EIO;
     }
 
@@ -404,7 +420,9 @@ dmod_dmsdio_port_api_declaration(1.0, int, _host_deinit, ( dmsdio_instance_t ins
     *reg(ESP32S3_PERIP_CLK_EN1_REG) &= ~ESP32S3_SDMMC_PERIP_BIT;
     Dmod_ExitCritical();
     dmosi_semaphore_destroy(host.done);
+    dmosi_semaphore_destroy(host.io_irq);
     host.done = NULL;
+    host.io_irq = NULL;
     dmheap_context_t *heap = dmheap_get_context_by_name(DMA_HEAP_NAME);
     if (heap != NULL)
         dmheap_free(heap, host.desc, true);
@@ -625,7 +643,7 @@ dmod_dmsdio_port_api_declaration(1.0, dmsdio_status_t, _execute,
     host.rint = 0;
     host.idsts = 0;
     Dmod_ExitCritical();
-    SDMMC_REG(SDMMC_RINTSTS) = 0xFFFFFFFFUL;
+    SDMMC_REG(SDMMC_RINTSTS) = 0xFFFFFFFFUL & ~SDMMC_INT_SDIO0;           /* the SDIO flag is the waiter's */
     SDMMC_REG(SDMMC_IDSTS) = 0xFFFFFFFFUL;
 
     if (data != NULL)
@@ -695,8 +713,31 @@ dmod_dmsdio_port_api_declaration(1.0, void, _abort, ( dmsdio_instance_t instance
     SDMMC_REG(SDMMC_CTRL) &= ~SDMMC_CTRL_USE_INTERNAL_DMA;
     SDMMC_REG(SDMMC_BMOD) &= ~(SDMMC_BMOD_ENABLE | SDMMC_BMOD_FB);
     (void)controller_reset(SDMMC_CTRL_DMA_RESET | SDMMC_CTRL_FIFO_RESET);
-    SDMMC_REG(SDMMC_RINTSTS) = 0xFFFFFFFFUL;
+    SDMMC_REG(SDMMC_RINTSTS) = 0xFFFFFFFFUL & ~SDMMC_INT_SDIO0;
     SDMMC_REG(SDMMC_IDSTS) = 0xFFFFFFFFUL;
+}
+
+/* ---- SDIO cards ---- */
+
+dmod_dmsdio_port_api_declaration(1.0, int, _io_interrupt_wait, ( dmsdio_instance_t instance, uint32_t timeout_ms ))
+{
+    if (!instance_valid(instance) || !host.initialised)
+        return -ENODEV;
+
+    /* Armed: a low DAT1 from before is seen at once (the flag is raw, the level keeps it set) */
+    (void)dmosi_semaphore_wait(host.io_irq, 1, 0);
+    Dmod_EnterCritical();
+    SDMMC_REG(SDMMC_RINTSTS) = SDMMC_INT_SDIO0;
+    SDMMC_REG(SDMMC_INTMASK) |= SDMMC_INT_SDIO0;
+    Dmod_ExitCritical();
+
+    int ret = (dmosi_semaphore_wait(host.io_irq, 1, (int32_t)timeout_ms) == 0) ? 0 : -ETIMEDOUT;
+
+    Dmod_EnterCritical();
+    SDMMC_REG(SDMMC_INTMASK) &= ~SDMMC_INT_SDIO0;
+    SDMMC_REG(SDMMC_RINTSTS) = SDMMC_INT_SDIO0;
+    Dmod_ExitCritical();
+    return ret;
 }
 
 /* ---- Buffers ---- */

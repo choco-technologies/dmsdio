@@ -28,6 +28,7 @@ Declared in [`include/dmsdio_port.h`](../include/dmsdio_port.h):
 | `_set_bus_width(instance, width)` | Host side data bus width (1 or 4) |
 | `_execute(instance, &command, data, &response)` | Send one command, capture the response shape requested by `command.response`, and run the optional data phase. The data path must be armed before the command is sent. Completion and errors are interrupt driven and bounded by the command timeout and `data->timeout_ms` (per block) |
 | `_abort(instance)` | Stop an interrupted data phase and return the controller to idle. Called after every failed `_execute`; must not send commands to the card |
+| `_io_interrupt_wait(instance, timeout_ms)` | The interrupt of an SDIO card (DAT1 low): armed, waited for, disarmed; 0 or `-ETIMEDOUT`. Called without the core's lock, next to `_execute` of the same instance: it must not touch the state of a command. A port that cannot see it returns `-ENOTSUP` (the core polls the CCCR) |
 | `_buffer_alloc(instance, size)` | Allocate a `DMSDIO_TRANSFER_ALIGNMENT` aligned buffer the data path always moves at full bus speed (the core's bounce buffer). `NULL` if the port has none - the core then uses its own heap |
 | `_buffer_free(instance, buffer)` | Release a buffer from `_buffer_alloc` |
 | `_buffer_is_direct(instance, buffer, length, direction)` | Whether the core may run a data phase straight from/to a caller's buffer. False for buffers the port cannot use or cannot sustain the bus rate with; the core bounces those. A policy, not a limit `_execute` enforces |

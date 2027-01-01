@@ -73,6 +73,8 @@ dmod_add_library(${DMOD_MODULE_NAME} ${DMOD_MODULE_VERSION}
     src/dmsdio_host.c
     src/dmsdio_ident.c
     src/dmsdio_io.c
+    src/dmsdio_power.c
+    src/dmsdio_sdio.c
     src/dmsdio_spi.c
     src/dmsdio_xfer.c
 )
